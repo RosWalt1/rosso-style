@@ -10,6 +10,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import type { ConsolidatedInventoryChange } from "@/lib/inventoryCommands";
 import { supabase } from "@/lib/supabase";
 import {
   SPECIAL_SIZES,
@@ -19,6 +20,7 @@ import {
   type ShirtSize,
   type StoreConfig,
 } from "@/types/store";
+import { StockExpressConsole } from "./StockExpressConsole";
 
 interface ToastItem {
   id: number;
@@ -490,6 +492,61 @@ export function AdminDashboard({ userEmail }: AdminDashboardProps) {
     );
   };
 
+  const handleBatchInventoryUpdate = async (
+    changes: ConsolidatedInventoryChange[]
+  ): Promise<boolean> => {
+    if (changes.length === 0) return false;
+
+    const results = await Promise.all(
+      changes.map((change) => {
+        const existing = inventoryByKey.get(`${change.colorId}:${change.size}`);
+        if (existing) {
+          return supabase
+            .from("inventory")
+            .update({ stock: change.stock, status: change.status })
+            .eq("id", existing.id);
+        }
+        return supabase.from("inventory").insert({
+          color_id: change.colorId,
+          size: change.size,
+          stock: change.stock,
+          status: change.status,
+        });
+      })
+    );
+
+    const failed = results.find((r) => r.error);
+    if (failed?.error) {
+      showToast(
+        `Error al actualizar inventario en lote: ${failed.error.message}`,
+        "warning"
+      );
+      return false;
+    }
+
+    // Actualización optimista inmediata del estado local de la tabla
+    const changeMap = new Map(
+      changes.map((c) => [`${c.colorId}:${c.size}`, c])
+    );
+    setInventory((prev) =>
+      prev.map((row) => {
+        const match = changeMap.get(`${row.color_id}:${row.size}`);
+        return match
+          ? { ...row, stock: match.stock, status: match.status }
+          : row;
+      })
+    );
+
+    await reloadData();
+    showToast(
+      `Inventario actualizado (${changes.length} ${
+        changes.length === 1 ? "variante" : "variantes"
+      })`,
+      "success"
+    );
+    return true;
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-obsidian text-ivory selection:bg-gold selection:text-obsidian">
       {/* TOAST NOTIFICATION */}
@@ -959,6 +1016,14 @@ export function AdminDashboard({ userEmail }: AdminDashboardProps) {
                 </button>
               </form>
             </div>
+
+            {/* CONSOLA / CHAT RÁPIDO DE INVENTARIO (STOCK EXPRESS) */}
+            <StockExpressConsole
+              colors={colors}
+              inventoryMap={inventoryByKey}
+              onApplyBatch={handleBatchInventoryUpdate}
+              onWarning={(msg) => showToast(msg, "warning")}
+            />
 
             {/* BLOQUE 4: Matriz de Inventario y Fotos por Color */}
             <div className="mt-5 bg-charcoal border border-borderDark rounded-2xl overflow-hidden">
